@@ -1,46 +1,52 @@
-"""
-Packet parsing helper functions for the network analyzer.
-"""
+"""Pulls the useful fields out of a scapy packet and prints them."""
 
-from protocol_utils import extract_ip_info, format_packet_summary, get_protocols
+from scapy.all import ARP, ICMP, IP, TCP, UDP, IPv6
 
 
 def parse_packet(packet):
-    """Extract structured packet information for display."""
-    # build packet info
-    packet_info = {
-        "summary": format_packet_summary(packet),
-        "protocols": get_protocols(packet),
-    }
+    """Return the packet's summary, layers, protocol, addresses and ports."""
+    # layers run from the outside in, for example Ether, IP, TCP
+    layers = [layer.__name__ for layer in packet.layers()]
+    info = {"summary": packet.summary(), "layers": layers, "protocol": "Other"}
 
-    # add ip, port, and protocol info
-    packet_info.update(extract_ip_info(packet))
+    # a packet carries ipv4 or ipv6 addresses, never both at this level
+    for ip_version in (IP, IPv6):
+        if ip_version in packet:
+            info["src"] = packet[ip_version].src
+            info["dst"] = packet[ip_version].dst
+            break
 
-    return packet_info
+    # only tcp and udp have ports
+    for transport in (TCP, UDP):
+        if transport in packet:
+            info["protocol"] = transport.__name__
+            info["sport"] = packet[transport].sport
+            info["dport"] = packet[transport].dport
+            return info
+
+    if ICMP in packet:
+        info["protocol"] = "ICMP"
+    # scapy has a separate class for each icmpv6 message type, so match on the name
+    elif any(name.startswith("ICMPv6") for name in layers):
+        info["protocol"] = "ICMPv6"
+    elif ARP in packet:
+        info["protocol"] = "ARP"
+
+    return info
 
 
-def display_packet(packet):
-    """Print a readable packet summary with IP and transport details."""
-    # parse the packet
-    parsed = parse_packet(packet)
+def display_packet(info):
+    """Print the result of parse_packet, skipping fields the packet does not have."""
+    print(info["summary"])
 
-    # show packet summary
-    print(parsed["summary"])
+    if "src" in info:
+        print(f"  Source: {info['src']}")
+        print(f"  Destination: {info['dst']}")
 
-    # show source and destination addresses
-    if parsed.get("src") and parsed.get("dst"):
-        print(f"  Source: {parsed['src']}")
-        print(f"  Destination: {parsed['dst']}")
+    print(f"  Protocol: {info['protocol']}")
 
-    # show main protocol
-    if parsed.get("protocol"):
-        print(f"  Protocol: {parsed['protocol']}")
+    if "sport" in info:
+        print(f"  Source port: {info['sport']}")
+        print(f"  Destination port: {info['dport']}")
 
-    # show source and destination ports
-    if parsed.get("sport") or parsed.get("dport"):
-        print(f"  Source port: {parsed.get('sport', 'N/A')}")
-        print(f"  Destination port: {parsed.get('dport', 'N/A')}")
-
-    # show packet layer stack
-    if parsed.get("protocols"):
-        print(f"  Layer stack: {', '.join(parsed['protocols'])}")
+    print(f"  Layer stack: {', '.join(info['layers'])}")
