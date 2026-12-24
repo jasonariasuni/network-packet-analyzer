@@ -1,50 +1,58 @@
-"""
-Basic Network Packet Analyzer using Scapy.
-"""
+"""Basic network packet analyzer: reads live traffic or a saved pcap file."""
 
 import argparse
-from scapy.all import sniff, rdpcap
-from packet_parser import display_packet
+import sys
+from collections import Counter
+
+from scapy.all import sniff
+from scapy.error import Scapy_Exception
+
+from packet_parser import display_packet, parse_packet
 
 
-def analyze_pcap(file_path, count=10):
-    """Read packets from a PCAP file and display simple packet summaries."""
-    # Load packets from the supplied PCAP file path.
-    packets = rdpcap(file_path)
-    print(f"Loaded {len(packets)} packets from {file_path}")
+def analyze(pcap=None, interface=None, count=10, timeout=30):
+    """Print each packet as it arrives, then a total for each protocol."""
+    totals = Counter()
 
-    # Show only the first `count` packets so output stays manageable.
-    for index, packet in enumerate(packets[:count], start=1):
-        print(f"\nPacket {index}:")
-        display_packet(packet)
+    # sniff() calls this once for every packet
+    def handle_packet(packet):
+        info = parse_packet(packet)
+        totals[info["protocol"]] += 1
+        print(f"\nPacket {totals.total()}:")
+        display_packet(info)
 
+    # store=False stops scapy keeping every packet in memory after we print it
+    if pcap:
+        print(f"Reading {pcap}")
+        sniff(offline=pcap, count=count, prn=handle_packet, store=False)
+    else:
+        print(f"Capturing on {interface or 'default interface'} (ctrl+c to stop)")
+        sniff(iface=interface, count=count, timeout=timeout, prn=handle_packet, store=False)
 
-def live_capture(interface=None, count=10, timeout=30):
-    """Capture live packets from a network interface and show each packet summary."""
-    # Start a live capture using Scapy's sniff() helper.
-    print(f"Starting live capture on interface={interface} count={count} timeout={timeout}")
-    packets = sniff(iface=interface, count=count, timeout=timeout)
-    print(f"Captured {len(packets)} packets")
-
-    # Display each captured packet in order.
-    for index, packet in enumerate(packets, start=1):
-        print(f"\nLive Packet {index}:")
-        display_packet(packet)
+    print(f"\nAnalyzed {totals.total()} packets")
+    for protocol, total in totals.most_common():
+        print(f"  {protocol}: {total}")
 
 
 def main():
-    """Parse command line options and choose file or live capture mode."""
     parser = argparse.ArgumentParser(description="Basic Scapy Network Packet Analyzer")
-    parser.add_argument("--pcap", "-r", help="Read packets from a PCAP file")
-    parser.add_argument("--iface", "-i", help="Capture live packets from this interface")
-    parser.add_argument("--count", "-c", type=int, default=10, help="Number of packets to analyze")
-    parser.add_argument("--timeout", "-t", type=int, default=30, help="Timeout for live packet capture in seconds")
+    parser.add_argument("--pcap", "-r", help="read packets from a pcap file instead of capturing live")
+    parser.add_argument("--iface", "-i", help="interface to capture from (default: scapy picks one)")
+    parser.add_argument("--count", "-c", type=int, default=10, help="number of packets to analyze, 0 for no limit (default: 10)")
+    parser.add_argument("--timeout", "-t", type=int, default=30, help="seconds before a live capture stops (default: 30)")
     args = parser.parse_args()
 
-    if args.pcap:
-        analyze_pcap(args.pcap, count=args.count)
-    else:
-        live_capture(interface=args.iface, count=args.count, timeout=args.timeout)
+    if args.count < 0:
+        parser.error("--count cannot be negative")
+
+    try:
+        analyze(args.pcap, args.iface, args.count, args.timeout)
+    except PermissionError as error:
+        # reading raw traffic needs admin rights, so this is the most common failure
+        sys.exit(f"Error: {error}\nLive capture needs sudo (macOS/Linux) or an administrator terminal (Windows).")
+    except (OSError, ValueError, RuntimeError, Scapy_Exception) as error:
+        # missing file, not a pcap, unknown interface, or npcap not installed
+        sys.exit(f"Error: {error}")
 
 
 if __name__ == "__main__":
